@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>くじ期待値・確率計算</title>
+  <style>
+    body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 24px; }
+    .wrap { max-width: 980px; margin: 0 auto; }
+    h1 { font-size: 20px; margin: 0 0 16px; }
+    .grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    label { font-size: 12px; color: #333; display:block; margin-bottom: 6px; }
+    input { width: 100%; padding: 10px; border: 1px solid #ddd; border-radius: 10px; font-size: 14px; }
+    button { margin-top: 14px; padding: 10px 14px; border: 0; border-radius: 12px; cursor: pointer; }
+    .btn { background: #111; color: white; }
+    .btn2 { background: #eee; }
+    .row { display:flex; gap: 10px; align-items:center; flex-wrap: wrap; }
+    .note { color:#555; font-size: 12px; margin-top: 10px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 18px; }
+    th, td { border-bottom: 1px solid #eee; padding: 10px; text-align: left; font-size: 13px; }
+    th { font-size: 12px; color:#333; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
+    .pill { display:inline-block; padding: 2px 8px; border-radius: 999px; background:#f5f5f5; font-size:12px; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <h1>くじ：確率 & 期待値計算（戻さずに引く）</h1>
+
+  <div class="grid">
+    <div>
+      <label>くじ残り個数 (x)</label>
+      <input id="x" type="number" value="80" min="0" />
+    </div>
+    <div>
+      <label>当たり個数 (y)</label>
+      <input id="y" type="number" value="3" min="0" />
+    </div>
+    <div>
+      <label>当たり金額 (上限) (zyougen)</label>
+      <input id="payout" type="number" value="21300" min="0" />
+    </div>
+    <div>
+      <label>1回あたりの値段 (nedan)</label>
+      <input id="price" type="number" value="790" min="0" />
+    </div>
+  </div>
+
+  <div class="row">
+    <div style="min-width:220px">
+      <label>引く回数の上限（0〜上限まで全部計算）</label>
+      <input id="maxDraw" type="number" value="80" min="0" />
+    </div>
+
+    <div style="min-width:220px">
+      <label>確率表示の小数（%）</label>
+      <input id="dp" type="number" value="2" min="0" max="10" />
+    </div>
+
+    <button class="btn" onclick="run()">計算</button>
+    <button class="btn2" onclick="downloadCSV()">CSVダウンロード</button>
+    <span class="pill" id="status">未計算</span>
+  </div>
+
+  <div class="note">
+    確率は <span class="mono">C(y,a) * C(x-y, z-a) / C(x, z)</span>（超幾何分布）で計算しています。
+  </div>
+
+  <div id="out"></div>
+</div>
+
+<script>
+  // BigInt nCk（組み合わせ）
+  function combBigInt(n, k) {
+    n = BigInt(n); k = BigInt(k);
+    if (k < 0n || k > n) return 0n;
+    if (k === 0n || k === n) return 1n;
+    if (k > n - k) k = n - k;
+    let r = 1n;
+    for (let i = 1n; i <= k; i++) {
+      r = (r * (n - k + i)) / i;
+    }
+    return r;
+  }
+
+  // 超幾何分布の確率（Numberで返す）
+  function hypergeomProb(x, y, z, a) {
+    // x個中y個当たり。z回引いてa個当たる確率
+    if (a < 0 || a > y) return 0;
+    if (z < 0 || z > x) return 0;
+    if (z - a < 0 || z - a > (x - y)) return 0;
+
+    const num = combBigInt(y, a) * combBigInt(x - y, z - a);
+    const den = combBigInt(x, z);
+    // BigInt -> Number（分数は精度落ちる可能性あり。ここではx<=数千程度なら実用的）
+    return Number(num) / Number(den);
+  }
+
+  let lastRows = []; // CSV用
+
+  function run() {
+    const x = parseInt(document.getElementById("x").value, 10);
+    const y = parseInt(document.getElementById("y").value, 10);
+    const payout = parseFloat(document.getElementById("payout").value);
+    const price = parseFloat(document.getElementById("price").value);
+    const maxDraw = parseInt(document.getElementById("maxDraw").value, 10);
+    const dp = parseInt(document.getElementById("dp").value, 10);
+
+    const status = document.getElementById("status");
+    const out = document.getElementById("out");
+    out.innerHTML = "";
+
+    if (y > x) { status.textContent = "エラー：当たり個数>残り個数"; return; }
+    if (maxDraw > x) { status.textContent = "注意：上限が残り個数を超えてます（計算は0〜xまでに丸め）"; }
+
+    const upTo = Math.min(maxDraw, x);
+    lastRows = [];
+
+    let html = `<table>
+      <thead>
+        <tr>
+          <th>引く回数 z</th>
+          <th>当たり確率（a=0..y）</th>
+          <th>期待値（円）</th>
+        </tr>
+      </thead><tbody>`;
+
+    for (let z = 0; z <= upTo; z++) {
+      // あなたのコード：初期値 -price*z
+      let ev = -price * z;
+      const probs = [];
+      const row = { z, ev: null, probs: [] };
+
+      for (let a = 0; a <= y; a++) {
+        if (z >= a) {
+          const p = hypergeomProb(x, y, z, a);
+          probs.push(`${a}個: ${(p * 100).toFixed(dp)}%`);
+          ev += p * a * payout;
+
+          row.probs.push({ a, p });
+        }
+      }
+      row.ev = ev;
+      lastRows.push(row);
+
+      html += `<tr>
+        <td class="mono">${z}</td>
+        <td>${probs.join(" / ")}</td>
+        <td class="mono">${Math.round(ev).toLocaleString()}</td>
+      </tr>`;
+    }
+
+    html += `</tbody></table>`;
+    out.innerHTML = html;
+    status.textContent = "計算完了";
+  }
+
+  function downloadCSV() {
+    if (!lastRows.length) { alert("先に計算してください"); return; }
+
+    const x = parseInt(document.getElementById("x").value, 10);
+    const y = parseInt(document.getElementById("y").value, 10);
+    const payout = parseFloat(document.getElementById("payout").value);
+    const price = parseFloat(document.getElementById("price").value);
+
+    // ヘッダ
+    const headers = ["z", "期待値", ...Array.from({length: y+1}, (_,a)=>`P(a=${a})`)];
+    const lines = [headers.join(",")];
+
+    for (const r of lastRows) {
+      const ps = Array.from({length: y+1}, (_,a)=> {
+        const found = r.probs.find(v=>v.a===a);
+        return found ? found.p : 0;
+      });
+      lines.push([r.z, r.ev, ...ps].join(","));
+    }
+
+    const meta = `# x=${x}, y=${y}, payout=${payout}, price=${price}\n`;
+    const blob = new Blob([meta + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "kuji_result.csv";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+</script>
+</body>
+</html>
